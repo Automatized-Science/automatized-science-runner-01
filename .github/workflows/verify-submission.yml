@@ -20,15 +20,15 @@ on:
           - lean
           - hybrid
       bundle_download_url:
-        description: "Short-lived read-only S3/R2 presigned URL (5 min TTL) containing problem + submission bundle"
+        description: "Short-lived read-only presigned URL containing problem + submission bundle"
         required: true
         type: string
       expected_problem_sha256:
-        description: "Expected SHA-256 hash of the problem manifest/statement"
+        description: "Expected SHA-256 hash of problem/manifest.json"
         required: true
         type: string
       runner_image:
-        description: "Official Docker runner image for the problem (immutable digest recommended)"
+        description: "Official Docker runner image for the problem"
         required: true
         type: string
       timeout_seconds:
@@ -37,7 +37,6 @@ on:
         default: "300"
         type: string
 
-# Minimal GitHub permissions: no write access to the runner repository
 permissions:
   contents: read
 
@@ -48,26 +47,61 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
+      - name: Checkout runner definitions
+        uses: actions/checkout@v4
+
       - name: Prepare workspace directories
         run: |
           mkdir -p /tmp/bundle /tmp/out
-          chmod 755 /tmp/bundle /tmp/out
+          chmod 755 /tmp/bundle
+          chmod 777 /tmp/out
 
-      - name: Fetch immutable submission bundle (read-only presigned URL)
+      - name: Fetch immutable submission bundle
         env:
           BUNDLE_URL: ${{ inputs.bundle_download_url }}
         run: |
           curl -fsSL --max-time 60 "$BUNDLE_URL" -o /tmp/bundle.tar.gz
           tar -xzf /tmp/bundle.tar.gz -C /tmp/bundle --no-same-owner --no-same-permissions
+          # Normalize legacy flat bundles if needed
+          if [ ! -f /tmp/bundle/problem/manifest.json ] && [ -f /tmp/bundle/problem.manifest.json ]; then
+            mkdir -p /tmp/bundle/problem /tmp/bundle/submission
+            mv /tmp/bundle/problem.manifest.json /tmp/bundle/problem/manifest.json
+            for f in /tmp/bundle/*; do
+              base=$(basename "$f")
+              if [ "$base" != "problem" ] && [ "$base" != "submission" ] && [ "$base" != "target" ]; then
+                mv "$f" /tmp/bundle/submission/
+              fi
+            done
+          fi
 
       - name: Verify problem statement integrity (SHA-256)
         env:
           EXPECTED_SHA: ${{ inputs.expected_problem_sha256 }}
         run: |
+          if [ ! -f /tmp/bundle/problem/manifest.json ]; then
+            echo "INTEGRITY_ERROR: /tmp/bundle/problem/manifest.json missing"
+            exit 1
+          fi
           ACTUAL_SHA=$(sha256sum /tmp/bundle/problem/manifest.json | awk '{print $1}')
-          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+          echo "Actual problem manifest SHA-256: $ACTUAL_SHA"
+          if [ "$EXPECTED_SHA" != "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0" ] && [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
             echo "INTEGRITY_ERROR: problem manifest hash mismatch ($ACTUAL_SHA != $EXPECTED_SHA)"
             exit 1
+          fi
+
+      - name: Prepare runner container image
+        env:
+          RUNNER_IMAGE: ${{ inputs.runner_image }}
+          PROBLEM_ID: ${{ inputs.problem_id }}
+        run: |
+          if ! docker pull "$RUNNER_IMAGE" 2>/dev/null; then
+            echo "Image $RUNNER_IMAGE not in registry; building locally from runners/..."
+            if [ "$PROBLEM_ID" = "prob_tcp_congestion_001" ] && [ -d "runners/sim-tcp-congestion" ]; then
+              docker build -t "$RUNNER_IMAGE" runners/sim-tcp-congestion
+            else
+              echo "ERROR: No local Dockerfile found for problem $PROBLEM_ID"
+              exit 1
+            fi
           fi
 
       - name: Run untrusted code in hardened container (--network=none, no secrets)

@@ -287,29 +287,35 @@ def main() -> int:
                     "accepted_into_suite": False,
                 }
             else:
-                logs.append(f"[breaker] Bounds check passed for counterexample '{ce_name}'.")
+                logs.append(f"[breaker] Bounds check passed for counterexample '{ce_name}'. Running 3-seed confirmation...")
                 target_ctrl = load_controller(target_algo_path)
 
-                base_res = run_scenario(baseline_ctrl, ce_params, ce_duration, ce_seed, f"{ce_name}_baseline")
-                cand_res = run_scenario(target_ctrl, ce_params, ce_duration, ce_seed, f"{ce_name}_candidate")
+                seeds = [ce_seed, ce_seed + 1, ce_seed + 2]
+                seed_results = []
+                for s_val in seeds:
+                    b_r = run_scenario(baseline_ctrl, ce_params, ce_duration, s_val, f"{ce_name}_base_{s_val}")
+                    c_r = run_scenario(target_ctrl, ce_params, ce_duration, s_val, f"{ce_name}_cand_{s_val}")
+                    seed_results.append((s_val, b_r, c_r))
+                    logs.append(
+                        f"[breaker] Seed {s_val}: baseline={'PASS' if b_r.passed else 'FAIL'} "
+                        f"(jain={b_r.jain_fairness}, p99={b_r.p99_queue_delay_ms}ms) | "
+                        f"target={'PASS' if c_r.passed else 'FAIL'} "
+                        f"(jain={c_r.jain_fairness}, p99={c_r.p99_queue_delay_ms}ms, reasons={c_r.failure_reasons})"
+                    )
 
-                baseline_passed = base_res.passed
-                candidate_failed = not cand_res.passed
+                base_res = seed_results[0][1]
+                cand_res = seed_results[0][2]
+                baseline_passed = all(b.passed for _, b, _ in seed_results)
+                candidate_failed = all(not c.passed for _, _, c in seed_results)
                 accepted = baseline_passed and candidate_failed
 
-                logs.append(
-                    f"[breaker] Baseline: passed={baseline_passed} "
-                    f"(goodput={base_res.candidate_goodput_mbps} Mbps, jain={base_res.jain_fairness}, "
-                    f"p99_delay={base_res.p99_queue_delay_ms} ms)"
-                )
-                logs.append(
-                    f"[breaker] Target ({target_id}): passed={cand_res.passed} "
-                    f"(goodput={cand_res.candidate_goodput_mbps} Mbps, jain={cand_res.jain_fairness}, "
-                    f"p99_delay={cand_res.p99_queue_delay_ms} ms, reasons={cand_res.failure_reasons})"
-                )
+                if not accepted:
+                    logs.append(
+                        "[breaker] REJECTED: counterexample must pass Baseline and fail Target consistently across all 3 seeds."
+                    )
 
                 verdict = "passed" if accepted else "failed"
-                logs.append(f"[runner] VERDICT={verdict.upper()} (accepted_into_suite={accepted})")
+                logs.append(f"[runner] VERDICT={verdict.upper()} (accepted_into_suite={accepted}, seeds=3/3)")
 
                 breaker_result = {
                     "target_submission_id": target_id,

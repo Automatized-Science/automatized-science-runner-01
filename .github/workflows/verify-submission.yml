@@ -1,0 +1,140 @@
+name: Verify Submission (Stateless Full-GitHub Runner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      submission_id:
+        description: "Unique submission identifier (sub_...)"
+        required: true
+        type: string
+      problem_id:
+        description: "Unique problem identifier (prob_...)"
+        required: true
+        type: string
+      verification_mode:
+        description: "Verification mode (sim | lean | hybrid)"
+        required: true
+        type: choice
+        options:
+          - sim
+          - lean
+          - hybrid
+      bundle_download_url:
+        description: "Short-lived read-only S3/R2 presigned URL (5 min TTL) containing problem + submission bundle"
+        required: true
+        type: string
+      expected_problem_sha256:
+        description: "Expected SHA-256 hash of the problem manifest/statement"
+        required: true
+        type: string
+      runner_image:
+        description: "Official Docker runner image for the problem (immutable digest recommended)"
+        required: true
+        type: string
+      timeout_seconds:
+        description: "Strict sandbox execution timeout in seconds"
+        required: false
+        default: "300"
+        type: string
+
+# Minimal GitHub permissions: no write access to the runner repository
+permissions:
+  contents: read
+
+jobs:
+  # Job 1: Isolated untrusted execution with ZERO secrets
+  sandbox_verify:
+    name: Untrusted Sandbox Execution
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Prepare workspace directories
+        run: |
+          mkdir -p /tmp/bundle /tmp/out
+          chmod 755 /tmp/bundle /tmp/out
+
+      - name: Fetch immutable submission bundle (read-only presigned URL)
+        env:
+          BUNDLE_URL: ${{ inputs.bundle_download_url }}
+        run: |
+          curl -fsSL --max-time 60 "$BUNDLE_URL" -o /tmp/bundle.tar.gz
+          tar -xzf /tmp/bundle.tar.gz -C /tmp/bundle --no-same-owner --no-same-permissions
+
+      - name: Verify problem statement integrity (SHA-256)
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_problem_sha256 }}
+        run: |
+          ACTUAL_SHA=$(sha256sum /tmp/bundle/problem/manifest.json | awk '{print $1}')
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "INTEGRITY_ERROR: problem manifest hash mismatch ($ACTUAL_SHA != $EXPECTED_SHA)"
+            exit 1
+          fi
+
+      - name: Run untrusted code in hardened container (--network=none, no secrets)
+        env:
+          RUNNER_IMAGE: ${{ inputs.runner_image }}
+          TIMEOUT_SEC: ${{ inputs.timeout_seconds }}
+          SUBMISSION_ID: ${{ inputs.submission_id }}
+          VERIFICATION_MODE: ${{ inputs.verification_mode }}
+        run: |
+          timeout --signal=KILL "${TIMEOUT_SEC}s" docker run --rm \
+            --network=none \
+            --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=512m \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            --cpus=2 \
+            --memory=4g \
+            --pids-limit=128 \
+            --mount type=bind,src=/tmp/bundle,dst=/work/bundle,readonly \
+            --mount type=bind,src=/tmp/out,dst=/work/out \
+            -e SUBMISSION_ID="$SUBMISSION_ID" \
+            -e VERIFICATION_MODE="$VERIFICATION_MODE" \
+            "$RUNNER_IMAGE"
+
+      - name: Upload untrusted output artifact to next job
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-output-${{ inputs.submission_id }}
+          path: /tmp/out/
+          retention-days: 1
+
+  # Job 2: Signed reporting (isolated from untrusted code, holds only the webhook secret)
+  report_verdict:
+    name: Sign & Report Official Verdict
+    needs: [sandbox_verify]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download verification output
+        uses: actions/download-artifact@v4
+        with:
+          name: verification-output-${{ inputs.submission_id }}
+          path: /tmp/report
+
+      - name: Validate result.json & dispatch HMAC-signed webhook
+        env:
+          WEBHOOK_URL: ${{ secrets.PLATFORM_WEBHOOK_URL }}
+          WEBHOOK_SECRET: ${{ secrets.PLATFORM_WEBHOOK_SECRET }}
+          SUBMISSION_ID: ${{ inputs.submission_id }}
+          GITHUB_RUN_ID_VAL: ${{ github.run_id }}
+        run: |
+          if [ ! -f /tmp/report/result.json ]; then
+            echo '{"verdict":"error","error":"missing_result_json"}' > /tmp/report/result.json
+          fi
+
+          PAYLOAD=$(cat /tmp/report/result.json)
+          SIGNATURE=$(printf '%s' "$PAYLOAD" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $2}')
+
+          if [ -n "$WEBHOOK_URL" ]; then
+            curl -fsSL -X POST "$WEBHOOK_URL" \
+              -H "Content-Type: application/json" \
+              -H "X-Automatized-Submission-Id: $SUBMISSION_ID" \
+              -H "X-Automatized-Run-Id: $GITHUB_RUN_ID_VAL" \
+              -H "X-Automatized-Signature: sha256=$SIGNATURE" \
+              --data-binary @/tmp/report/result.json
+          else
+            echo "Dry-run mode: PLATFORM_WEBHOOK_URL not configured."
+          fi

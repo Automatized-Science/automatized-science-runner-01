@@ -1,0 +1,35 @@
+[
+  {
+    "name": "pub_fiber_low_loss",
+    "duration_seconds": 15,
+    "seed": 101,
+    "parameters": {
+      "bottleneck_bw_mbps": 150,
+      "base_rtt_ms": 20,
+      "random_loss_rate": 0.005,
+      "queue_type": "fq_codel"
+    }
+  },
+  {
+    "name": "pub_wifi_moderate_loss",
+    "duration_seconds": 15,
+    "seed": 102,
+    "parameters": {
+      "bottleneck_bw_mbps": 100,
+      "base_rtt_ms": 35,
+      "random_loss_rate": 0.015,
+      "queue_type": "pie"
+    }
+  },
+  {
+    "name": "pub_metro_droptail",
+    "duration_seconds": 15,
+    "seed": 103,
+    "parameters": {
+      "bottleneck_bw_mbps": 120,
+      "base_rtt_ms": 40,
+      "random_loss_rate": 0.01,
+      "queue_type": "droptail"
+    }
+  }
+]

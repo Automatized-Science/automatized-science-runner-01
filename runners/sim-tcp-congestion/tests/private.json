@@ -1,0 +1,24 @@
+[
+  {
+    "name": "priv_datacenter_fast",
+    "duration_seconds": 15,
+    "seed": 201,
+    "parameters": {
+      "bottleneck_bw_mbps": 250,
+      "base_rtt_ms": 10,
+      "random_loss_rate": 0.002,
+      "queue_type": "fq_codel"
+    }
+  },
+  {
+    "name": "priv_cellular_noisy",
+    "duration_seconds": 15,
+    "seed": 202,
+    "parameters": {
+      "bottleneck_bw_mbps": 80,
+      "base_rtt_ms": 55,
+      "random_loss_rate": 0.025,
+      "queue_type": "pie"
+    }
+  }
+]

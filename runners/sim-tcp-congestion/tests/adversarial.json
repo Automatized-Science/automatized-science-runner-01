@@ -1,0 +1,13 @@
+[
+  {
+    "name": "adv_low_bw_pie",
+    "duration_seconds": 15,
+    "seed": 301,
+    "parameters": {
+      "bottleneck_bw_mbps": 40,
+      "base_rtt_ms": 60,
+      "random_loss_rate": 0.02,
+      "queue_type": "pie"
+    }
+  }
+]
